@@ -33,6 +33,8 @@
 # Options (also accepted after the command):
 #   -B <backend>     Use this backend: pactl, wpctl or pamixer.
 #   -b               Allow volume to go above 100% (boost).
+#   -l <limit>       Stop raising or setting the volume at <limit> percents
+#                      (with -b; without -b, at 100 or <limit> if lower).
 #   -m               Control the source (mic) instead of sink (output).
 #   -p               Control a sink that is playing (with -m: a source that
 #                      is recording) instead of the default one, if any.
@@ -466,6 +468,7 @@ EOF
 backend=''
 backend_chosen=false
 allow_boost=false
+limit=''
 dev_type='sink'
 playing=false
 unmute=false
@@ -473,10 +476,11 @@ dark=0
 monitor=-1
 name_device=''
 optind=1
-while getopts ':B:bdmpM:nNuh' OPT; do
+while getopts ':B:bl:dmpM:nNuh' OPT; do
 	case "$OPT" in
 		B) backend="$OPTARG"; backend_chosen=true;;
 		b) allow_boost=true;;
+		l) limit="$OPTARG";;
 		d) dark=1;;
 		m) dev_type='source';;
 		p) playing=true;;
@@ -513,15 +517,17 @@ while [ $n -gt 0 ]; do
 		-N) name_device='always';;
 		-u) unmute=true;;
 		-h) help; exit 0;;
-		-B | -M)
+		-B | -l | -M)
 			[ $n -gt 0 ] || die "option requires an argument: $arg"
 			case "$arg" in
 				-B) backend=$1; backend_chosen=true;;
+				-l) limit=$1;;
 				-M) monitor=$1;;
 			esac
 			shift
 			n=$((n - 1));;
 		-B?*) backend=${arg#-B}; backend_chosen=true;;
+		-l?*) limit=${arg#-l};;
 		-M?*) monitor=${arg#-M};;
 		*) set -- "$@" "$arg";;
 	esac
@@ -540,6 +546,10 @@ value=${value%\%}
 
 if ! is_integer "$value"; then
 	die "invalid value: '$value'"
+fi
+limit=${limit%\%}
+if [ -n "$limit" ] && ! is_integer "$limit"; then
+	die "invalid limit: '$limit'"
 fi
 
 # Note: 'raise' and 'lower' are only for backward compatibility with
@@ -600,9 +610,16 @@ case "$cmd" in
 	*) target='';;
 esac
 
-# Without -b, raising or setting stops at 100% (also from above it).
-if [ -n "$target" ] && [ "$cmd" != '-' ] && ! $allow_boost && [ "$target" -gt 100 ]; then
-	target=100
+# Raising or setting stops at 100% without -b, and at the -l limit if there
+# is one and it is lower (also from above it). With -b and no limit, it
+# doesn't stop.
+ceiling=''
+$allow_boost || ceiling=100
+if [ -n "$limit" ] && { [ -z "$ceiling" ] || [ "$limit" -lt "$ceiling" ]; }; then
+	ceiling=$limit
+fi
+if [ -n "$target" ] && [ "$cmd" != '-' ] && [ -n "$ceiling" ] && [ "$target" -gt "$ceiling" ]; then
+	target=$ceiling
 fi
 
 if [ -n "$target" ] && $unmute; then
