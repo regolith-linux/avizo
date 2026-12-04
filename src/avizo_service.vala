@@ -110,6 +110,11 @@ public class AvizoWindow : Gtk.Window
 	public Gdk.RGBA border_color { get; set; default = Gdk.RGBA(); }
 	public Gdk.RGBA bar_fg_color { get; set; default = Gdk.RGBA(); }
 	public Gdk.RGBA bar_bg_color { get; set; default = Gdk.RGBA(); }
+	public Gdk.RGBA text_color { get; set; default = Gdk.RGBA(); }
+
+	// Whether the pictures are painted as shapes in text_color: the built-in
+	// images and those of the icon theme (instead of the colour of the bar).
+	public bool pictures_in_text_color { get; set; }
 
 	// Whether the notification is for a muted device: the filled part of the
 	// bar (and a theme picture) then uses bar_fg_muted_color, if that is set.
@@ -177,6 +182,10 @@ public class AvizoWindow : Gtk.Window
 						queue_update_image();
 					}
 					break;
+				// Built-in images and theme pictures may be painted in the
+				// colour of the text.
+				case "text-color":
+				case "pictures-in-text-color":
 				case "use-icon-theme":
 					if (_image_resource != "")
 					{
@@ -244,6 +253,13 @@ public class AvizoWindow : Gtk.Window
 		return muted && bar_fg_muted_color_set ? bar_fg_muted_color : bar_fg_color;
 	}
 
+	// The colour of a theme picture: that of the text if the pictures take it,
+	// otherwise that of the bar.
+	private Gdk.RGBA picture_color()
+	{
+		return pictures_in_text_color ? text_color : fill_color();
+	}
+
 	// Updates the image once the properties that a call sets have all arrived,
 	// before the next frame is drawn.
 	private void queue_update_image()
@@ -293,6 +309,11 @@ public class AvizoWindow : Gtk.Window
 						pixbuf = natural.scale_simple(natural.width * scale,
 							natural.height * scale, Gdk.InterpType.BILINEAR);
 					}
+				}
+				if (pictures_in_text_color)
+				{
+					image.set_from_surface(paint_shape(pixbuf, 0, 0, pixbuf.width, pixbuf.height, scale));
+					return;
 				}
 			}
 			else if (_image_path != "")
@@ -404,17 +425,26 @@ public class AvizoWindow : Gtk.Window
 				continue;
 			}
 
-			// The icon is a shape: paint it in the colour of the bar, centred
-			// in a square of the one size (whatever the built-in image's size).
-			var surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, size * scale, size * scale);
-			var ctx = new Cairo.Context(surface);
-			var mask = Gdk.cairo_surface_create_from_pixbuf(icon, 1, null);
-			Gdk.cairo_set_source_rgba(ctx, fill_color());
-			ctx.mask_surface(mask, (size * scale - icon.width) / 2.0, (size * scale - icon.height) / 2.0);
-			surface.set_device_scale(scale, scale);
-			return surface;
+			// The icon is a shape: paint it in the colour of the bar (or of
+			// the text), centred in a square of the one size (whatever the
+			// built-in image's size).
+			return paint_shape(icon, (size * scale - icon.width) / 2.0,
+				(size * scale - icon.height) / 2.0, size * scale, size * scale, scale);
 		}
 		return null;
+	}
+
+	// Paints the shape of a picture (its alpha) in the colour of theme
+	// pictures, at (x, y) in a surface of the given size in device pixels.
+	private Cairo.Surface paint_shape(Gdk.Pixbuf shape, double x, double y, int width, int height, int scale)
+	{
+		var surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, width, height);
+		var ctx = new Cairo.Context(surface);
+		var mask = Gdk.cairo_surface_create_from_pixbuf(shape, 1, null);
+		Gdk.cairo_set_source_rgba(ctx, picture_color());
+		ctx.mask_surface(mask, x, y);
+		surface.set_device_scale(scale, scale);
+		return surface;
 	}
 
 	// A fresh theme each time: it follows a change of the desktop theme and
@@ -771,7 +801,7 @@ public class AvizoWindow : Gtk.Window
 		{
 			// Blend the glyph edges with the background (OVER, not SOURCE).
 			ctx.move_to(padding + border_width, text_top(layout));
-			Gdk.cairo_set_source_rgba(ctx, bar_fg_color);
+			Gdk.cairo_set_source_rgba(ctx, text_color);
 			Pango.cairo_show_layout(ctx, layout);
 		}
 
@@ -873,13 +903,95 @@ public class AvizoWindow : Gtk.Window
 }
 
 
+// The colours that the GTK theme in use gives an OSD, as the X11 session's
+// OSD takes them: those of a top-level window with the osd style class and,
+// inside it, of the blocks of a horizontal continuous level bar.
+public class OsdThemeColors
+{
+	public Gdk.RGBA background;
+	public Gdk.RGBA border;
+	public Gdk.RGBA text;
+	public Gdk.RGBA filled;
+	public Gdk.RGBA empty;
+
+	// The theme's colours; null if the theme is to be ignored, that is if the
+	// background of its osd window is fully transparent.
+	public static OsdThemeColors? from_theme()
+	{
+		var window = new Gtk.Window();
+		var context = window.get_style_context();
+		context.add_class("osd");
+
+		var colors = new OsdThemeColors();
+		colors.background = color_property(context, "background-color");
+		colors.border = color_property(context, "border-top-color");
+		colors.text = context.get_color(Gtk.StateFlags.NORMAL);
+		window.destroy();
+		if (colors.background.alpha <= 0)
+		{
+			return null;
+		}
+
+		colors.filled = color_property(block_context("filled"), "background-color");
+		if (colors.filled.alpha <= 0)
+		{
+			colors.filled = colors.text;
+		}
+
+		colors.empty = color_property(block_context("empty"), "background-color");
+		if (colors.empty.alpha <= 0)
+		{
+			// As the client derives it from a background that is set.
+			colors.empty = colors.background;
+			colors.empty.red /= 1.5;
+			colors.empty.green /= 1.5;
+			colors.empty.blue /= 1.5;
+		}
+		return colors;
+	}
+
+	// The style of a block of a horizontal continuous level bar with no
+	// offsets in an osd window: window.osd levelbar trough block.<style_class>.
+	private static Gtk.StyleContext block_context(string style_class)
+	{
+		var path = new Gtk.WidgetPath();
+		var pos = path.append_type(typeof(Gtk.Window));
+		path.iter_set_object_name(pos, "window");
+		path.iter_add_class(pos, "osd");
+		pos = path.append_type(typeof(Gtk.LevelBar));
+		path.iter_set_object_name(pos, "levelbar");
+		path.iter_add_class(pos, "horizontal");
+		path.iter_add_class(pos, "continuous");
+		pos = path.append_type(Type.NONE);
+		path.iter_set_object_name(pos, "trough");
+		pos = path.append_type(Type.NONE);
+		path.iter_set_object_name(pos, "block");
+		path.iter_add_class(pos, style_class);
+
+		var context = new Gtk.StyleContext();
+		context.set_path(path);
+		return context;
+	}
+
+	private static Gdk.RGBA color_property(Gtk.StyleContext context, string property)
+	{
+		var value = context.get_property(property, Gtk.StateFlags.NORMAL);
+		var color = (Gdk.RGBA*) value.get_boxed();
+		return color != null ? *color : Gdk.RGBA();
+	}
+}
+
 [DBus (name = "org.danb.avizo.service")]
 public class AvizoService : GLib.Object
 {
+	// The colours of the windows (background, border_color, bar_fg_color,
+	// bar_bg_color and text_color) are not among these: each one is the
+	// colour set for the notification, or else the theme's, or else the
+	// built-in one (see update_colors).
 	private static string[] props = {
 		"image_opacity", "progress", "disable_progress", "width", "height", "padding", "monitor",
-		"border_radius", "border_width", "block_height", "block_spacing", "block_count", "fade_in", "fade_out", "background", "border_color",
-		"bar_fg_color", "bar_bg_color", "x_offset", "y_offset", "text", "font", "font_size",
+		"border_radius", "border_width", "block_height", "block_spacing", "block_count", "fade_in", "fade_out",
+		"x_offset", "y_offset", "text", "font", "font_size",
 		"muted", "bar_fg_muted_color", "bar_fg_muted_color_set", "overamplified_max",
 		"bar_fg_overamplified_color", "use_icon_theme", "icon_theme",
 	};
@@ -939,10 +1051,20 @@ public class AvizoService : GLib.Object
 	public int block_count { get; set; default = 20; }
 	public double fade_in { get; set; default = 0.2; }
 	public double fade_out { get; set; default = 0.5; }
-	public Gdk.RGBA background { get; set; default = rgba(160, 160, 160, 0.8); }
-	public Gdk.RGBA border_color { get; set; default = rgba(90, 90, 90, 0.8); }
-	public Gdk.RGBA bar_fg_color { get; set; default = rgba(0, 0, 0, 0.8); }
-	public Gdk.RGBA bar_bg_color { get; set; default = rgba(106, 106, 106, 0.8); }
+	// The colours set for the notification (on the command line or in the
+	// configuration file), each one used only if its *_set is true; the
+	// client sends all the *_set flags with every notification. Without a
+	// text colour, a bar_fg_color that is set colours the text too.
+	public Gdk.RGBA background { get; set; default = DEFAULT_BACKGROUND; }
+	public bool background_set { get; set; default = false; }
+	public Gdk.RGBA border_color { get; set; default = DEFAULT_BORDER_COLOR; }
+	public bool border_color_set { get; set; default = false; }
+	public Gdk.RGBA bar_fg_color { get; set; default = DEFAULT_BAR_FG_COLOR; }
+	public bool bar_fg_color_set { get; set; default = false; }
+	public Gdk.RGBA bar_bg_color { get; set; default = DEFAULT_BAR_BG_COLOR; }
+	public bool bar_bg_color_set { get; set; default = false; }
+	public Gdk.RGBA text_color { get; set; default = DEFAULT_BAR_FG_COLOR; }
+	public bool text_color_set { get; set; default = false; }
 	public int monitor { get; set; default = -1; }
 	public bool focused_output { get; set; default = false; }
 	public bool disable_progress { get; set; default = false; }
@@ -965,6 +1087,138 @@ public class AvizoService : GLib.Object
 	// The longest time a notification stays, in seconds: longer times would
 	// overflow the timer's milliseconds.
 	private const double MAX_SECONDS = 3600;
+
+	// The built-in colours, for those that are neither set nor in the theme.
+	private const Gdk.RGBA DEFAULT_BACKGROUND = { 160 / 255.0, 160 / 255.0, 160 / 255.0, 0.8 };
+	private const Gdk.RGBA DEFAULT_BORDER_COLOR = { 90 / 255.0, 90 / 255.0, 90 / 255.0, 0.8 };
+	private const Gdk.RGBA DEFAULT_BAR_FG_COLOR = { 0, 0, 0, 0.8 };
+	private const Gdk.RGBA DEFAULT_BAR_BG_COLOR = { 106 / 255.0, 106 / 255.0, 106 / 255.0, 0.8 };
+
+	// The colours of the GTK theme in use, or null if it is to be ignored.
+	private OsdThemeColors? _theme_colors = null;
+
+	// Watches the user's GTK settings file, which GTK reads only at startup.
+	private FileMonitor? _gtk_settings_monitor = null;
+
+	public AvizoService()
+	{
+		_theme_colors = OsdThemeColors.from_theme();
+
+		// The theme name changes when the desktop's theme does (through
+		// GSettings on Wayland, XSETTINGS on X11), the dark variant when the
+		// stored preference does: restyle what is shown. A new icon theme
+		// replaces the theme pictures.
+		var settings = Gtk.Settings.get_default();
+		if (settings != null)
+		{
+			settings.notify["gtk-theme-name"].connect(on_theme_changed);
+			settings.notify["gtk-application-prefer-dark-theme"].connect(on_theme_changed);
+			settings.notify["gtk-icon-theme-name"].connect(update_window_images);
+			watch_dark_preference();
+		}
+	}
+
+	// GTK takes the user's dark-variant preference from their settings.ini
+	// once, at startup: follow later changes of it too, as of the theme name.
+	private void watch_dark_preference()
+	{
+		var file = File.new_for_path(Path.build_filename(Environment.get_user_config_dir(),
+			"gtk-3.0", "settings.ini"));
+		try
+		{
+			_gtk_settings_monitor = file.monitor_file(FileMonitorFlags.NONE);
+			_gtk_settings_monitor.changed.connect(on_gtk_settings_changed);
+		}
+		catch (Error e)
+		{
+			warning("Could not watch %s: %s", file.get_path(), e.message);
+		}
+	}
+
+	private void on_gtk_settings_changed(File file, File? other, FileMonitorEvent event)
+	{
+		// Read the file once it is written, not half-way.
+		if (event == FileMonitorEvent.CHANGED || event == FileMonitorEvent.ATTRIBUTE_CHANGED)
+		{
+			return;
+		}
+
+		var settings = Gtk.Settings.get_default();
+		var key_file = new KeyFile();
+		bool prefer_dark;
+		try
+		{
+			key_file.load_from_file(file.get_path(), KeyFileFlags.NONE);
+			prefer_dark = key_file.get_boolean("Settings", "gtk-application-prefer-dark-theme");
+		}
+		catch (Error e)
+		{
+			// Not stored there (any more): back to the session-wide value.
+			settings.reset_property("gtk-application-prefer-dark-theme");
+			return;
+		}
+		if (settings.gtk_application_prefer_dark_theme != prefer_dark)
+		{
+			settings.gtk_application_prefer_dark_theme = prefer_dark;
+		}
+	}
+
+	private void on_theme_changed()
+	{
+		_theme_colors = OsdThemeColors.from_theme();
+		update_colors();
+		for (uint i = 0; i < _windows.length; i++)
+		{
+			var window = _windows.index(i);
+			if (window != null)
+			{
+				window.queue_draw();
+			}
+		}
+	}
+
+	// Gives the windows their colours, each one on its own: the one set for
+	// the notification, or else the theme's, or else the built-in one.
+	private void update_colors()
+	{
+		for (uint i = 0; i < _windows.length; i++)
+		{
+			var window = _windows.index(i);
+			if (window != null)
+			{
+				set_window_colors(window);
+			}
+		}
+	}
+
+	private void set_window_colors(AvizoWindow window)
+	{
+		var theme = _theme_colors;
+		var fg = bar_fg_color_set ? bar_fg_color : theme != null ? theme.filled : DEFAULT_BAR_FG_COLOR;
+
+		Gdk.RGBA text;
+		if (text_color_set)
+		{
+			text = text_color;
+		}
+		else if (bar_fg_color_set)
+		{
+			text = bar_fg_color;
+		}
+		else
+		{
+			text = theme != null ? theme.text : DEFAULT_BAR_FG_COLOR;
+		}
+
+		window.background = background_set ? background : theme != null ? theme.background : DEFAULT_BACKGROUND;
+		window.border_color = border_color_set ? border_color : theme != null ? theme.border : DEFAULT_BORDER_COLOR;
+		window.bar_fg_color = fg;
+		window.bar_bg_color = bar_bg_color_set ? bar_bg_color : theme != null ? theme.empty : DEFAULT_BAR_BG_COLOR;
+		window.text_color = text;
+		// The pictures take the colour of the text only where the theme gives
+		// it; otherwise they look as without a theme.
+		window.pictures_in_text_color = theme != null && !text_color_set && !bar_fg_color_set;
+	}
 
 	private void update_window_images()
 	{
@@ -1010,6 +1264,9 @@ public class AvizoService : GLib.Object
 		// the focused output: one window that the compositor places (Wayland).
 		var on_focused_output = monitor < 0 && focused_output && is_wayland(display);
 		var target = on_focused_output ? 0 : monitor;
+
+		// The colours of this notification, also for what is still shown.
+		update_colors();
 
 		for (int i = 0; i < monitors; i++)
 		{
@@ -1076,6 +1333,7 @@ public class AvizoService : GLib.Object
 		{
 			bind_property(prop_name, window, prop_name, BindingFlags.DEFAULT | BindingFlags.SYNC_CREATE);
 		}
+		set_window_colors(window);
 		set_window_image(window);
 
 		if (is_wayland(display))

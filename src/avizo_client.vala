@@ -20,9 +20,15 @@ interface AvizoService : GLib.Object
 	public abstract double fade_in { owned get; set; }
 	public abstract double fade_out { owned get; set; }
 	public abstract Gdk.RGBA background { owned get; set; }
+	public abstract bool background_set { owned get; set; }
 	public abstract Gdk.RGBA border_color { owned get; set; }
+	public abstract bool border_color_set { owned get; set; }
 	public abstract Gdk.RGBA bar_fg_color { owned get; set; }
+	public abstract bool bar_fg_color_set { owned get; set; }
 	public abstract Gdk.RGBA bar_bg_color { owned get; set; }
+	public abstract bool bar_bg_color_set { owned get; set; }
+	public abstract Gdk.RGBA text_color { owned get; set; }
+	public abstract bool text_color_set { owned get; set; }
 	public abstract int monitor { owned get; set; }
 	public abstract bool focused_output { owned get; set; }
 	public abstract bool disable_progress { owned get; set; }
@@ -67,6 +73,7 @@ public class AvizoClient : GLib.Application
 	private static string _border_color = "";
 	private static string _bar_fg_color = "";
 	private static string _bar_bg_color = "";
+	private static string _text_color = "";
 	private static int _monitor = -1;
 	private static bool _focused_output = false;
 	private static bool _disable_progress = false;
@@ -102,11 +109,12 @@ public class AvizoClient : GLib.Application
 		{ "block-count", 0, 0, OptionArg.INT, ref _block_count, "Sets the amount of blocks in the progress indicator", "INT" },
 		{ "fade-in", 0, 0, OptionArg.DOUBLE, ref _fade_in, "Sets the fade in animation duration in seconds", "DOUBLE" },
 		{ "fade-out", 0, 0, OptionArg.DOUBLE, ref _fade_out, "Sets the fade out animation duration in seconds", "DOUBLE" },
-		{ "background", 0, 0, OptionArg.STRING, ref _background, "Sets the color of the notification background in format rgba([0, 255], [0, 255], [0, 255], [0, 1])", "STRING" },
-		{ "border-color", 0, 0, OptionArg.STRING, ref _border_color, "Sets the color of the notification border in format rgba([0, 255], [0, 255], [0, 255], [0, 1])", "STRING" },
+		{ "background", 0, 0, OptionArg.STRING, ref _background, "Sets the color of the notification background in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), default is the GTK theme's", "STRING" },
+		{ "border-color", 0, 0, OptionArg.STRING, ref _border_color, "Sets the color of the notification border in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), default is the GTK theme's", "STRING" },
 		{ "foreground", 0, 0, OptionArg.STRING, ref _bar_fg_color, "Deprecated alias for --bar-fg-color", "STRING" },
-		{ "bar-fg-color", 0, 0, OptionArg.STRING, ref _bar_fg_color, "Sets the color of the filled bar blocks in format rgba([0, 255], [0, 255], [0, 255], [0, 1])", "STRING" },
-		{ "bar-bg-color", 0, 0, OptionArg.STRING, ref _bar_bg_color, "Sets the color of the unfilled bar blocks in format rgba([0, 255], [0, 255], [0, 255], [0, 1])", "STRING" },
+		{ "bar-fg-color", 0, 0, OptionArg.STRING, ref _bar_fg_color, "Sets the color of the filled bar blocks in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), default is the GTK theme's", "STRING" },
+		{ "bar-bg-color", 0, 0, OptionArg.STRING, ref _bar_bg_color, "Sets the color of the unfilled bar blocks in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), default is the GTK theme's (or --background with 2/3 brightness, if that is set)", "STRING" },
+		{ "text-color", 0, 0, OptionArg.STRING, ref _text_color, "Sets the color of the text in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), default is the GTK theme's (or --bar-fg-color, if that is set)", "STRING" },
 		{ "time", 0, 0, OptionArg.DOUBLE, ref _time, "Sets the time to show the notification, default is 5", "DOUBLE" },
 		{ "monitor", 0, 0, OptionArg.INT, ref _monitor, "Sets the monitor to show the notification on, default is all", "INT" },
 		{ "focused-output", 0, 0, OptionArg.NONE, ref _focused_output, "Without --monitor, show the notification only on the focused output (Wayland)", null },
@@ -118,7 +126,7 @@ public class AvizoClient : GLib.Application
 		{ "bar-fg-muted-color", 0, 0, OptionArg.STRING, ref _bar_fg_muted_color, "Sets the color of the filled bar blocks for a muted device in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), unset by default (--bar-fg-color is used)", "STRING" },
 		{ "overamplified-max", 0, 0, OptionArg.DOUBLE, ref _overamplified_max, "Sets the progress the whole bar stands for when the progress is above 1, default is 1.5 (values below 1 count as 1)", "DOUBLE" },
 		{ "bar-fg-overamplified-color", 0, 0, OptionArg.STRING, ref _bar_fg_overamplified_color, "Sets the color of the filled bar past the full mark in format rgba([0, 255], [0, 255], [0, 255], [0, 1]), default is rgba(224, 27, 36, 0.8)", "STRING" },
-		{ "use-icon-theme", 0, 0, OptionArg.NONE, ref _use_icon_theme, "Shows the pictures of the icon theme in the color of the bar instead of the built-in images", null },
+		{ "use-icon-theme", 0, 0, OptionArg.NONE, ref _use_icon_theme, "Shows the pictures of the icon theme instead of the built-in images, in the color of the text if that is the GTK theme's, otherwise in the color of the bar", null },
 		{ "icon-theme", 0, 0, OptionArg.STRING, ref _icon_theme, "Sets the icon theme for --use-icon-theme, default is the desktop's", "STRING" },
 		{ null }
 	};
@@ -205,6 +213,26 @@ public class AvizoClient : GLib.Application
 			return 0;
 		}
 
+		// The colours that are set, on the command line or in the configuration
+		// file (an invalid one ends the process before anything is sent).
+		var background = optional_rgba(_background);
+		var border_color = optional_rgba(_border_color);
+		var bar_fg_color = optional_rgba(_bar_fg_color);
+		var bar_bg_color = optional_rgba(_bar_bg_color);
+		var text_color = optional_rgba(_text_color);
+		var bar_fg_muted_color = optional_rgba(_bar_fg_muted_color);
+		var bar_fg_overamplified_color = parse_rgba(_bar_fg_overamplified_color);
+
+		// Without a colour of its own, the unfilled part of the bar follows a
+		// background that is set, at 2/3 of its brightness.
+		if (bar_bg_color == null && background != null)
+		{
+			bar_bg_color = background.copy();
+			bar_bg_color.red /= 1.5;
+			bar_bg_color.green /= 1.5;
+			bar_bg_color.blue /= 1.5;
+		}
+
 		if (_image_path != "")
 		{
 			_service.image_path = Filename.canonicalize(_image_path, _image_base_dir);
@@ -239,44 +267,46 @@ public class AvizoClient : GLib.Application
 
 		// These apply to this notification only, so they are always sent.
 		_service.muted = _muted;
-		_service.bar_fg_muted_color_set = _bar_fg_muted_color != "";
-		if (_bar_fg_muted_color != "")
+		_service.bar_fg_muted_color_set = bar_fg_muted_color != null;
+		if (bar_fg_muted_color != null)
 		{
-			_service.bar_fg_muted_color = parse_rgba(_bar_fg_muted_color);
+			_service.bar_fg_muted_color = bar_fg_muted_color;
 		}
 		_service.overamplified_max = _overamplified_max;
-		_service.bar_fg_overamplified_color = parse_rgba(_bar_fg_overamplified_color);
+		_service.bar_fg_overamplified_color = bar_fg_overamplified_color;
 		_service.use_icon_theme = _use_icon_theme;
 		_service.icon_theme = _icon_theme;
 
-		if (_background != "")
+		// So are the colours: one that is not set here is the GTK theme's (or
+		// the built-in one), not the one of an earlier notification.
+		_service.background_set = background != null;
+		if (background != null)
 		{
-			var color = parse_rgba(_background);
-			_service.background = color;
-
-			if (_bar_bg_color == "")
-			{
-				var bar_color = color.copy();
-				bar_color.red /= 1.5;
-				bar_color.green /= 1.5;
-				bar_color.blue /= 1.5;
-				_service.bar_bg_color = bar_color;
-			}
+			_service.background = background;
 		}
 
-		if (_border_color != "")
+		_service.border_color_set = border_color != null;
+		if (border_color != null)
 		{
-			_service.border_color = parse_rgba(_border_color);
+			_service.border_color = border_color;
 		}
 
-		if (_bar_bg_color != "")
+		_service.bar_bg_color_set = bar_bg_color != null;
+		if (bar_bg_color != null)
 		{
-			_service.bar_bg_color = parse_rgba(_bar_bg_color);
+			_service.bar_bg_color = bar_bg_color;
 		}
 
-		if (_bar_fg_color != "")
+		_service.bar_fg_color_set = bar_fg_color != null;
+		if (bar_fg_color != null)
 		{
-			_service.bar_fg_color = parse_rgba(_bar_fg_color);
+			_service.bar_fg_color = bar_fg_color;
+		}
+
+		_service.text_color_set = text_color != null;
+		if (text_color != null)
+		{
+			_service.text_color = text_color;
 		}
 
 		try
@@ -352,6 +382,16 @@ Gdk.RGBA parse_rgba(string value)
 	}
 
 	return color;
+}
+
+// The colour of an option, or null if it is not set (empty).
+Gdk.RGBA? optional_rgba(string value)
+{
+	if (value == "")
+	{
+		return null;
+	}
+	return parse_rgba(value);
 }
 
 public int main(string[] args)
